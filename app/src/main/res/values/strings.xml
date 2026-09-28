@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">بازاریاب</string>
+    <!-- TODO: بعد از دیپلوی واقعی marketer_app روی یک ساب‌دامنهٔ عمومی (مثل marketer.shahaban.com)، این مقدار را عوض کن -->
+    <string name="webview_base_url">http://10.0.2.2:3501</string>
+    <!-- base_api Gateway — endpoint نسبی ارسالی از LocationService به این آدرس اضافه می‌شود -->
+    <string name="api_base_url">https://api.shahaban.com/api/crm/v1/company/</string>
+</resources>

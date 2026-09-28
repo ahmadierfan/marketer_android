@@ -1,0 +1,36 @@
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:background="#0431b8">
+
+    <ImageView
+        android:id="@+id/logoIcon"
+        android:layout_width="100dp"
+        android:layout_height="100dp"
+        android:src="@mipmap/ic_launcher"
+        android:layout_centerInParent="true"
+        android:contentDescription="لوگو" />
+
+    <ProgressBar
+        android:id="@+id/loadingSpinner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_below="@id/logoIcon"
+        android:layout_marginTop="20dp"
+        android:indeterminate="true"
+        android:layout_centerHorizontal="true"
+        android:theme="@style/Widget.AppCompat.ProgressBar" />
+
+    <Button
+        android:id="@+id/retryButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="تلاش مجدد"
+        android:layout_below="@id/loadingSpinner"
+        android:layout_centerHorizontal="true"
+        android:layout_marginTop="20dp"
+        android:visibility="gone"
+        android:background="@null"
+        android:textColor="@android:color/white"/>
+</RelativeLayout>
