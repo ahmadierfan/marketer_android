@@ -65,6 +65,47 @@ object ApiConnection {
         })
     }
 
+    private val sharedClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
+     * POST فرم با کد HTTP در callback (۰ = خطای شبکه) — برای سرویس موقعیت، که باید ۴۰۱
+     * (توکن منقضی) و پاسخ JSON سرور («onduty») را از هم تشخیص دهد.
+     */
+    fun post(
+        context: Context,
+        endpoint: String,
+        data: Map<String, String?>,
+        authorizationToken: String?,
+        callback: (Int, String?) -> Unit
+    ) {
+        val body = FormBody.Builder().apply { for ((k, v) in data) add(k, v ?: "") }.build()
+        val builder = Request.Builder()
+            .url(context.getString(R.string.api_base_url) + endpoint)
+            .addHeader("Accept", "application/json")
+            .post(body)
+        authorizationToken?.let { builder.addHeader("Authorization", "Bearer $it") }
+
+        sharedClient.newCall(builder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Log.e("ApiConnection", "$endpoint شکست خورد: ${e.message}")
+                callback(0, e.message)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    val text = try { it.body?.string() } catch (e: Exception) { null }
+                    Log.d("ApiConnection", "$endpoint → ${it.code}")
+                    callback(it.code, text)
+                }
+            }
+        })
+    }
+
     private fun formBodyToString(formBody: FormBody): String {
         val bodyStringBuilder = StringBuilder()
         for (i in 0 until formBody.size) {

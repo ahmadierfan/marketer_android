@@ -17,9 +17,8 @@ import android.webkit.WebViewClient
 import android.widget.RelativeLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.fanavardade.marketer.services.LocationService
 import com.fanavardade.marketer.utils.OemAutostartHelper
-import com.fanavardade.marketer.workers.LocationWatchdogWorker
+import com.fanavardade.marketer.utils.DutyState
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -43,12 +42,33 @@ class MainActivity : AppCompatActivity() {
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var toast: Toast
 
-    private fun startLocationWatchdogIfLoggedIn() {
-        val sharedPreferences = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        val userId = sharedPreferences.getString("USER_ID", null)
-        if (userId != null) {
-            LocationWatchdogWorker.schedule(this)
+    /**
+     * اجازهٔ موقعیت دو مرحله‌ای (الزام اندروید ۱۰+): اول «هنگام استفاده»، بعد با توضیح، «همیشه»
+     * — بدون دومی، وقتی اپ بسته است موقعیتی ثبت نمی‌شود و مدیر هشدار قطع GPS می‌گیرد.
+     * از onCreate و از دکمهٔ «دادن اجازه» در marketer_app (WebAppInterface) صدا زده می‌شود.
+     */
+    fun requestLocationPermissions() {
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
+                102
+            )
+            return
         }
+        requestBackgroundLocationIfNeeded()
+    }
+
+    private fun requestBackgroundLocationIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED) return
+        AlertDialog.Builder(this)
+            .setTitle("ثبت موقعیت وقتی اپ بسته است")
+            .setMessage("برای این‌که مسیر شما در ساعت کاری حتی با بستن اپ ثبت شود، در صفحهٔ بعد گزینهٔ «همیشه مجاز» (Allow all the time) را انتخاب کنید. بیرون از ساعت کاری (بعد از «پایان کار») هیچ موقعیتی ثبت نمی‌شود.")
+            .setPositiveButton("باشه") { _, _ ->
+                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION), 105)
+            }
+            .setNegativeButton("بعداً") { d, _ -> d.dismiss() }
+            .show()
     }
 
     /**
@@ -154,13 +174,9 @@ class MainActivity : AppCompatActivity() {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION), 102)
-            } else {
-                startLocationService()
-            }
-        }
+        requestLocationPermissions()
+        // ردیابی فقط در ساعت کاری — اگر «شروع کار» زده شده و اپ دوباره باز شده، ادامه بده
+        DutyState.ensureRunning(this)
 
         fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
@@ -175,8 +191,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupWebView()
-        startLocationWatchdogIfLoggedIn()
-        checkAndRequestBatteryOptimizationExemption()
+        if (DutyState.isOnDuty(this)) checkAndRequestBatteryOptimizationExemption()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -192,10 +207,16 @@ class MainActivity : AppCompatActivity() {
             }
             102 -> { // دسترسی موقعیت مکانی
                 if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                    startLocationService() // شروع سرویس موقعیت‌یابی
+                    DutyState.ensureRunning(this)
+                    requestBackgroundLocationIfNeeded()
                 } else {
                     Log.e("Main", "Location permission denied")
                     showPermissionDeniedMessage("اجازه دسترسی به موقعیت لازم است.")
+                }
+            }
+            105 -> { // «همیشه مجاز»
+                if (grantResults.isEmpty() || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+                    showPermissionDeniedMessage("بدون «همیشه مجاز»، وقتی اپ بسته است موقعیت ثبت نمی‌شود.")
                 }
             }
             103 -> {
@@ -242,6 +263,7 @@ class MainActivity : AppCompatActivity() {
         webSettings.useWideViewPort = true
         webSettings.loadWithOverviewMode = true
         webSettings.cacheMode = WebSettings.LOAD_DEFAULT
+        webSettings.setGeolocationEnabled(true)
 
         webView.addJavascriptInterface(WebAppInterface(this), "AndroidApp")
 
@@ -311,6 +333,15 @@ class MainActivity : AppCompatActivity() {
             fileChooserCallback = null
         }
         webView.webChromeClient = object : WebChromeClient() {
+            // navigator.geolocation در marketer_app (موقعیت لحظهٔ شروع/پایان کار) — اجازهٔ واقعی
+            // همان اجازهٔ موقعیت خود اپ است
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: android.webkit.GeolocationPermissions.Callback?
+            ) {
+                callback?.invoke(origin, hasFineLocation(), false)
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>,
@@ -362,30 +393,8 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(webViewUrl)
     }
 
-    private fun startLocationService() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 103)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 104)
-                }
-            }
-            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                val locationServiceIntent = Intent(this, LocationService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(locationServiceIntent)
-                } else {
-                    startService(locationServiceIntent)
-                }
-            } else {
-                Log.e("Main", "Location permission not granted")
-            }
-        }
-    }
-
-
+    private fun hasFineLocation() =
+        checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun showPermissionDeniedMessage(message: String) {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()

@@ -1,29 +1,36 @@
 package com.fanavardade.marketer
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import android.webkit.JavascriptInterface
-import com.fanavardade.marketer.services.LocationService
-import com.fanavardade.marketer.workers.LocationWatchdogWorker
+import androidx.core.content.ContextCompat
+import com.fanavardade.marketer.utils.DutyState
 
+/**
+ * پل JS ↔ Kotlin برای marketer_app (window.AndroidApp). همتای سمت وب:
+ * marketer_app/composables/useNativeBridge.ts — هر تغییری را در هر دو بده.
+ */
 class WebAppInterface(private val context: Context) {
     private val sharedPreferences: SharedPreferences =
         context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
 
+    private fun activity(): MainActivity? = context as? MainActivity
+
     @JavascriptInterface
     fun startSpeechRecognition() {
-        (context as MainActivity).runOnUiThread {
-            context.startSpeechInput()
-        }
+        activity()?.runOnUiThread { activity()?.startSpeechInput() }
     }
 
     /**
-     * صدا زده می‌شود از marketer_app's stores/auth.ts بعد از لاگین موفق —
-     * برخلاف نسخهٔ بدون-auth تکنسین، این‌جا توکن واقعی JWT هم ذخیره می‌شود
-     * چون endpoint ثبت موقعیت (crm/v1/company/marketer/new-location-for-tracking)
-     * پشت auth:api + userPermission است.
+     * صدا زده می‌شود از marketer_app's stores/auth.ts بعد از لاگین موفق. فقط توکن ذخیره می‌شود —
+     * ردیابی دیگر با لاگین شروع نمی‌شود، فقط با «شروع کار» (startDuty). اگر بازاریاب از قبل
+     * در حال کار بوده (توکن تازه بعد از لاگین مجدد)، سرویس با توکن جدید ادامه می‌دهد.
      */
     @JavascriptInterface
     fun saveUserData(userId: String, bearerToken: String) {
@@ -31,17 +38,63 @@ class WebAppInterface(private val context: Context) {
             .putString("USER_ID", userId)
             .putString("BEARER_TOKEN", bearerToken)
             .apply()
-
-        val intent = Intent(context, LocationService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        if (DutyState.isOnDuty(context)) {
+            context.stopService(Intent(context, com.fanavardade.marketer.services.LocationService::class.java))
+            DutyState.ensureRunning(context)
         }
-        LocationWatchdogWorker.schedule(context)
+    }
 
-        (context as? MainActivity)?.runOnUiThread {
-            (context as MainActivity).checkAndRequestBatteryOptimizationExemption()
+    /** خروج از حساب: توقف ردیابی + پاک کردن توکن ذخیره‌شده */
+    @JavascriptInterface
+    fun clearUserData() {
+        DutyState.stop(context)
+        sharedPreferences.edit().remove("USER_ID").remove("BEARER_TOKEN").apply()
+    }
+
+    /** دکمهٔ «شروع کار» (بعد از ثبت موفق شیفت در سرور) */
+    @JavascriptInterface
+    fun startDuty() {
+        DutyState.start(context)
+        activity()?.runOnUiThread { activity()?.checkAndRequestBatteryOptimizationExemption() }
+    }
+
+    /** دکمهٔ «پایان کار» یا وقتی سرور می‌گوید شیفت بسته است */
+    @JavascriptInterface
+    fun stopDuty() {
+        DutyState.stop(context)
+    }
+
+    @JavascriptInterface
+    fun isDutyRunning(): Boolean = DutyState.isOnDuty(context)
+
+    @JavascriptInterface
+    fun isGpsEnabled(): Boolean {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return try {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        } catch (e: Exception) {
+            false
         }
+    }
+
+    @JavascriptInterface
+    fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** «همیشه مجاز» — لازم برای ثبت موقعیت وقتی اپ بسته است (اندروید ۱۰+) */
+    @JavascriptInterface
+    fun hasBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return hasLocationPermission()
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @JavascriptInterface
+    fun requestLocationPermission() {
+        activity()?.runOnUiThread { activity()?.requestLocationPermissions() }
+    }
+
+    @JavascriptInterface
+    fun openLocationSettings() {
+        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
