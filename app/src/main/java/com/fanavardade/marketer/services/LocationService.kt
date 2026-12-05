@@ -30,14 +30,16 @@ import com.fanavardade.marketer.MainActivity
 import com.fanavardade.marketer.R
 import com.fanavardade.marketer.network.ApiConnection
 import com.fanavardade.marketer.utils.DutyState
+import com.fanavardade.marketer.utils.MockLocationDetector
 import org.json.JSONObject
 
 /**
  * ردیابی موقعیت بازاریاب — فقط در ساعت کاری (بین «شروع کار» و «پایان کار»، DutyState).
  *
  * دو جریان به سرور (crm_api از طریق Gateway، با JWT خودِ بازاریاب):
- *  1. موقعیت (marketer/new-location-for-tracking): با جابه‌جایی > ۱۵ متر، یا حداقل هر ۵ دقیقه
- *     وقتی موقعیت تازه هست (برای این‌که مسیر بازاریابِ ساکن در یک مغازه هم خالی نماند).
+ *  1. موقعیت (marketer/new-location-for-tracking) — روش ارسال را هر شرکت از نقشهٔ زنده تعیین می‌کند
+ *     و سرور در هر پاسخ برمی‌گرداند (کلید tracking): «distance» = با هر N متر جابه‌جایی،
+ *     «interval» = هر N دقیقه یک‌بار (آخرین موقعیت تازه، حتی بدون جابه‌جایی).
  *  2. heartbeat (marketer/shift-heartbeat) هر ۲ دقیقه + فوراً با خاموش/روشن شدن GPS:
  *     «GPS روشن است؟ آخرین موقعیت چند ثانیه پیش بود؟ باتری؟». سرور با همین تشخیص می‌دهد
  *     قطعی از GPS خاموش است، از نبودِ سیگنال، یا گوشی کلاً قطع است (وقتی heartbeat هم نمی‌رسد).
@@ -52,12 +54,11 @@ class LocationService : Service(), LocationListener {
         private const val FOREGROUND_ID = 1
         private const val GPS_ALERT_ID = 2
         private const val LOGIN_ALERT_ID = 3
+        private const val MOCK_ALERT_ID = 4
         private const val CHANNEL_SERVICE = "location_service_channel"
         private const val CHANNEL_ALERT = "gps_alert_channel"
 
         private const val MIN_UPDATE_MS = 15_000L
-        private const val MIN_MOVE_METERS = 15f
-        private const val MAX_SILENCE_MS = 5 * 60_000L
         private const val HEARTBEAT_MS = 2 * 60_000L
         private const val MAX_ACCURACY_METERS = 200f
     }
@@ -70,6 +71,29 @@ class LocationService : Service(), LocationListener {
     private var lastSentAtMs: Long = 0
     private var lastFixElapsedMs: Long = 0
     private var updatesRequested = false
+    private var lastFix: Location? = null
+    private var lastMockAppsSent: String? = null
+
+    // روش ارسال (از سرور، کلید tracking) — پیش‌فرض‌ها همان پیش‌فرض سرور
+    private fun trackMode() = sharedPreferences.getString("TRACK_MODE", "distance") ?: "distance"
+    private fun trackDistance() = sharedPreferences.getInt("TRACK_DISTANCE_M", 15).coerceAtLeast(5)
+    private fun trackIntervalMs() = sharedPreferences.getInt("TRACK_INTERVAL_MIN", 5).coerceAtLeast(1) * 60_000L
+
+    /** حالت زمانی: حتی اگر GPS به‌خاطر ثابت‌ماندن آپدیت تازه ندهد، سر موعد آخرین موقعیت تازه ارسال شود */
+    private val intervalRunnable = object : Runnable {
+        override fun run() {
+            if (trackMode() == "interval") {
+                val fix = lastFix
+                val fresh = lastFixElapsedMs > 0 && SystemClock.elapsedRealtime() - lastFixElapsedMs < 2 * 60_000L
+                if (fix != null && fresh && System.currentTimeMillis() - lastSentAtMs >= trackIntervalMs() - 5_000) {
+                    lastSent = fix
+                    lastSentAtMs = System.currentTimeMillis()
+                    sendLocationToServer(fix, MockLocationDetector.isMock(fix))
+                }
+            }
+            handler.postDelayed(this, 30_000L)
+        }
+    }
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
@@ -95,6 +119,8 @@ class LocationService : Service(), LocationListener {
         startLocationUpdates()
         handler.removeCallbacks(heartbeatRunnable)
         handler.post(heartbeatRunnable)
+        handler.removeCallbacks(intervalRunnable)
+        handler.postDelayed(intervalRunnable, 30_000L)
         return START_STICKY
     }
 
@@ -105,8 +131,8 @@ class LocationService : Service(), LocationListener {
             NotificationChannel(CHANNEL_SERVICE, "ثبت موقعیت در ساعت کاری", NotificationManager.IMPORTANCE_LOW)
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ALERT, "هشدار خاموش بودن GPS", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "وقتی در ساعت کاری GPS گوشی خاموش شود"
+            NotificationChannel(CHANNEL_ALERT, "هشدار GPS و موقعیت جعلی", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "وقتی در ساعت کاری GPS گوشی خاموش شود یا موقعیت جعلی تشخیص داده شود"
                 enableVibration(true)
             }
         )
@@ -164,17 +190,34 @@ class LocationService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
+        val isMock = MockLocationDetector.isMock(location)
+        if (isMock) {
+            // موقعیت جعلی هرگز «سالم» حساب نمی‌شود؛ ولی یک‌بار با پرچم به سرور می‌رود تا مدیر ببیند
+            showMockAlert(null)
+            if (!mockFixReported) {
+                mockFixReported = true
+                sendLocationToServer(location, true)
+            }
+            return
+        }
         if (location.hasAccuracy() && location.accuracy > MAX_ACCURACY_METERS) return
         lastFixElapsedMs = SystemClock.elapsedRealtime()
+        lastFix = location
 
         val now = System.currentTimeMillis()
-        val moved = lastSent?.distanceTo(location)?.let { it > MIN_MOVE_METERS } ?: true
-        if (moved || now - lastSentAtMs >= MAX_SILENCE_MS) {
+        val due = if (trackMode() == "interval") {
+            now - lastSentAtMs >= trackIntervalMs()
+        } else {
+            lastSent?.distanceTo(location)?.let { it >= trackDistance() } ?: true
+        }
+        if (due) {
             lastSent = location
             lastSentAtMs = now
-            sendLocationToServer(location)
+            sendLocationToServer(location, false)
         }
     }
+
+    private var mockFixReported = false
 
     // در API های قدیمی این سه متد abstract هستند
     @Deprecated("Deprecated in Java")
@@ -215,6 +258,24 @@ class LocationService : Service(), LocationListener {
         getSystemService(NotificationManager::class.java).notify(GPS_ALERT_ID, n)
     }
 
+    /** هشدار به خودِ بازاریاب: موقعیت جعلی/برنامهٔ Fake GPS — به مدیر هم اطلاع داده می‌شود */
+    private fun showMockAlert(appNames: String?) {
+        val text = if (appNames.isNullOrBlank())
+            "موقعیت ارسالی گوشی جعلی است. برنامهٔ تغییر موقعیت (Fake GPS) را خاموش و حذف کنید؛ این مورد به مدیر گزارش شد."
+        else
+            "برنامهٔ تغییر موقعیت روی گوشی نصب است: $appNames. آن را حذف کنید؛ این مورد به مدیر گزارش شد."
+        val n = NotificationCompat.Builder(this, CHANNEL_ALERT)
+            .setContentTitle("موقعیت جعلی تشخیص داده شد")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(openAppIntent())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(MOCK_ALERT_ID, n)
+    }
+
     private fun showLoginAlert() {
         val n = NotificationCompat.Builder(this, CHANNEL_ALERT)
             .setContentTitle("دوباره وارد اپ شوید")
@@ -251,15 +312,29 @@ class LocationService : Service(), LocationListener {
         if (fixAgeSec != null) data["fixage"] = fixAgeSec.toString()
         batteryPercent()?.let { data["battery"] = it.toString() }
 
+        val mockApps = MockLocationDetector.installedMockApps(this)
+        if (mockApps.isNotEmpty()) {
+            val serialized = MockLocationDetector.serialize(mockApps)
+            data["mockapps"] = serialized
+            if (serialized != lastMockAppsSent) {
+                lastMockAppsSent = serialized
+                showMockAlert(mockApps.joinToString("، ") { it.label })
+            }
+        } else if (lastMockAppsSent != null) {
+            lastMockAppsSent = null
+            cancelAlert(MOCK_ALERT_ID)
+        }
+
         ApiConnection.post(this, "marketer/shift-heartbeat", data, token) { code, body -> handleServerReply(code, body) }
     }
 
-    private fun sendLocationToServer(location: Location) {
+    private fun sendLocationToServer(location: Location, isMock: Boolean) {
         val token = token() ?: return
         // fk_user سمت سرور از خودِ JWT خوانده می‌شود (نه از بدنهٔ درخواست)
         val data = mapOf(
             "lat" to location.latitude.toString(),
-            "lon" to location.longitude.toString()
+            "lon" to location.longitude.toString(),
+            "ismock" to if (isMock) "1" else "0"
         )
         ApiConnection.post(this, "marketer/new-location-for-tracking", data, token) { code, body -> handleServerReply(code, body) }
     }
@@ -273,6 +348,13 @@ class LocationService : Service(), LocationListener {
         if (code !in 200..299 || body == null) return
         try {
             val json = JSONObject(body)
+            json.optJSONObject("tracking")?.let { t ->
+                sharedPreferences.edit()
+                    .putString("TRACK_MODE", t.optString("mode", "distance"))
+                    .putInt("TRACK_DISTANCE_M", t.optInt("distancemeters", 15))
+                    .putInt("TRACK_INTERVAL_MIN", t.optInt("intervalminutes", 5))
+                    .apply()
+            }
             if (json.has("onduty") && !json.optBoolean("onduty", true)) {
                 Log.d(TAG, "سرور می‌گوید شیفت بسته است — توقف ردیابی")
                 handler.post { DutyState.stop(applicationContext) }
@@ -299,7 +381,9 @@ class LocationService : Service(), LocationListener {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(heartbeatRunnable)
+        handler.removeCallbacks(intervalRunnable)
         cancelAlert(GPS_ALERT_ID)
+        cancelAlert(MOCK_ALERT_ID)
         if (updatesRequested) {
             try {
                 locationManager.removeUpdates(this)

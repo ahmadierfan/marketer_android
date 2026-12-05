@@ -47,8 +47,103 @@ class MainActivity : AppCompatActivity() {
      * — بدون دومی، وقتی اپ بسته است موقعیتی ثبت نمی‌شود و مدیر هشدار قطع GPS می‌گیرد.
      * از onCreate و از دکمهٔ «دادن اجازه» در marketer_app (WebAppInterface) صدا زده می‌شود.
      */
+    // ---------------------------------------------------------------- آماده‌سازی گوشی
+    // یک‌بار بعد از نصب (و هر بار اپ باز شود تا وقتی کامل نشده) به‌ترتیب و یکی‌یکی:
+    //   ۱. اجازهٔ اعلان (اندروید ۱۳+) — هشدار GPS خاموش/موقعیت جعلی به خودِ بازاریاب
+    //   ۲. اجازهٔ موقعیت دقیق  ۳. «همیشه مجاز» (پس‌زمینه)  ۴. روشن بودن GPS
+    //   ۵. معافیت از بهینه‌سازی باتری  ۶. راهنمای Autostart سازندهٔ گوشی (فقط یک‌بار)
+    // هر مرحله در هر اجرای اپ حداکثر یک‌بار پرسیده می‌شود (askedThisLaunch) تا کاربر در حلقه گیر نکند؛
+    // صفحهٔ اصلی marketer_app هم چک‌لیست موارد ناقص را با دکمهٔ رفع نشان می‌دهد و «شروع کار» را تا
+    // کامل‌شدن موارد ضروری نمی‌گذارد.
+    private val askedThisLaunch = mutableSetOf<String>()
+
+    fun runSetupWizard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && "notif" !in askedThisLaunch &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askedThisLaunch += "notif"
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+            return
+        }
+        if ("fine" !in askedThisLaunch && !hasFineLocation()) {
+            askedThisLaunch += "fine"
+            requestPermissions(
+                arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
+                102
+            )
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasFineLocation() && "background" !in askedThisLaunch &&
+            checkSelfPermission(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            askedThisLaunch += "background"
+            requestBackgroundLocationIfNeeded()
+            return
+        }
+        if ("gps" !in askedThisLaunch && !isGpsOn()) {
+            askedThisLaunch += "gps"
+            AlertDialog.Builder(this)
+                .setTitle("روشن کردن GPS")
+                .setMessage("برای ثبت مسیر در ساعت کاری، موقعیت مکانی (GPS) گوشی باید روشن باشد.")
+                .setPositiveButton("روشن کردن") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                .setNegativeButton("بعداً") { _, _ -> runSetupWizard() }
+                .setCancelable(false)
+                .show()
+            return
+        }
+        if ("battery" !in askedThisLaunch) {
+            askedThisLaunch += "battery"
+            checkAndRequestBatteryOptimizationExemption() // خودش بعدش راهنمای Autostart را یک‌بار نشان می‌دهد
+        }
+    }
+
+    private fun isGpsOn(): Boolean = try {
+        (getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager)
+            .isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
+    } catch (e: Exception) {
+        false
+    }
+
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
+        }
+    }
+
+    /** وقتی کاربر یک بار «رد» زده، اندروید دیگر پنجره نشان نمی‌دهد — تنها راه، صفحهٔ تنظیمات خودِ اپ است */
+    fun openAppSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:$packageName")))
+    }
+
+    fun openAutostartSettings(): Boolean {
+        val intent = OemAutostartHelper.getAutostartIntent(this) ?: return false
+        return try {
+            startActivity(intent)
+            getSharedPreferences("app_prefs", Context.MODE_PRIVATE).edit().putBoolean("oem_autostart_prompt_shown", true).apply()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // برگشت از تنظیمات (GPS/اجازه/باتری): صفحهٔ وب چک‌لیست را تازه کند
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('native-resume'))", null)
+        }
+    }
+
     fun requestLocationPermissions() {
+        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            // قبلاً پرسیده شده و «دیگر نپرس» خورده → پنجرهٔ سیستمی دیگر باز نمی‌شود، فقط تنظیمات اپ
+            if (prefs.getBoolean("fine_requested", false) &&
+                !shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION)) {
+                openAppSettings()
+                return
+            }
+            prefs.edit().putBoolean("fine_requested", true).apply()
             requestPermissions(
                 arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
                 102
@@ -67,7 +162,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("باشه") { _, _ ->
                 requestPermissions(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION), 105)
             }
-            .setNegativeButton("بعداً") { d, _ -> d.dismiss() }
+            .setNegativeButton("بعداً") { _, _ -> runSetupWizard() }
             .show()
     }
 
@@ -169,12 +264,6 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, backCallback)
 
         // بررسی دسترسی ها
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-            }
-        }
-        requestLocationPermissions()
         // ردیابی فقط در ساعت کاری — اگر «شروع کار» زده شده و اپ دوباره باز شده، ادامه بده
         DutyState.ensureRunning(this)
 
@@ -191,11 +280,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupWebView()
-        if (DutyState.isOnDuty(this)) checkAndRequestBatteryOptimizationExemption()
+        runSetupWizard()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // هر نتیجه (قبول یا رد) → مرحلهٔ بعدی آماده‌سازی؛ بعد از چرخهٔ فعلی تا پیام‌های رد اول دیده شوند
+        if (requestCode in listOf(101, 102, 105)) {
+            window.decorView.post { runSetupWizard() }
+            if (::webView.isInitialized) webView.evaluateJavascript("window.dispatchEvent(new Event('native-resume'))", null)
+        }
         when (requestCode) {
             101 -> { // دسترسی اطلاع‌رسانی
                 if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
@@ -208,7 +302,6 @@ class MainActivity : AppCompatActivity() {
             102 -> { // دسترسی موقعیت مکانی
                 if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                     DutyState.ensureRunning(this)
-                    requestBackgroundLocationIfNeeded()
                 } else {
                     Log.e("Main", "Location permission denied")
                     showPermissionDeniedMessage("اجازه دسترسی به موقعیت لازم است.")

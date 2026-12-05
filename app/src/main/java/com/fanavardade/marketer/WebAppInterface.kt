@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
 import com.fanavardade.marketer.utils.DutyState
+import com.fanavardade.marketer.utils.MockLocationDetector
 
 /**
  * پل JS ↔ Kotlin برای marketer_app (window.AndroidApp). همتای سمت وب:
@@ -91,6 +92,63 @@ class WebAppInterface(private val context: Context) {
     @JavascriptInterface
     fun requestLocationPermission() {
         activity()?.runOnUiThread { activity()?.requestLocationPermissions() }
+    }
+
+    /**
+     * وضعیت کامل آماده‌سازی گوشی برای چک‌لیست صفحهٔ اصلی marketer_app (JSON):
+     * اجازه‌ها، GPS، باتری، Autostart و برنامه‌های موقعیت جعلی نصب‌شده.
+     */
+    @JavascriptInterface
+    fun getSetupStatus(): String {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        else androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val mockApps = MockLocationDetector.installedMockApps(context)
+        val json = org.json.JSONObject()
+            .put("fineLocation", hasLocationPermission())
+            .put("backgroundLocation", hasBackgroundLocationPermission())
+            .put("gpsEnabled", isGpsEnabled())
+            .put("notifications", notifications)
+            .put("batteryOptimizationIgnored", pm.isIgnoringBatteryOptimizations(context.packageName))
+            .put("hasAutostartSettings", com.fanavardade.marketer.utils.OemAutostartHelper.getAutostartIntent(context) != null)
+            .put("autostartGuideShown", sharedPreferences.getBoolean("oem_autostart_prompt_shown", false))
+            .put("manufacturer", Build.MANUFACTURER)
+        val apps = org.json.JSONArray()
+        mockApps.forEach { apps.put(org.json.JSONObject().put("label", it.label).put("active", it.active)) }
+        json.put("mockApps", apps)
+        return json.toString()
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission() {
+        activity()?.runOnUiThread {
+            val act = activity() ?: return@runOnUiThread
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                act.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS).not() &&
+                sharedPreferences.getBoolean("notif_requested", false)) act.openAppSettings()
+            else {
+                sharedPreferences.edit().putBoolean("notif_requested", true).apply()
+                act.requestNotificationPermission()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun requestBatteryExemption() {
+        activity()?.runOnUiThread { activity()?.checkAndRequestBatteryOptimizationExemption() }
+    }
+
+    @JavascriptInterface
+    fun openAutostartSettings(): Boolean {
+        var ok = false
+        activity()?.let { ok = it.openAutostartSettings() }
+        return ok
+    }
+
+    @JavascriptInterface
+    fun openAppSettings() {
+        activity()?.runOnUiThread { activity()?.openAppSettings() }
     }
 
     @JavascriptInterface
