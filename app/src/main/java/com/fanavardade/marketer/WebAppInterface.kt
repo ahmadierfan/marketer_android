@@ -15,7 +15,7 @@ import com.fanavardade.marketer.utils.MockLocationDetector
 
 /**
  * پل JS ↔ Kotlin برای marketer_app (window.AndroidApp). همتای سمت وب:
- * marketer_app/composables/useNativeBridge.ts — هر تغییری را در هر دو بده.
+ * marketer_app/web/composables/useNativeBridge.ts — هر تغییری را در هر دو بده.
  */
 class WebAppInterface(private val context: Context) {
     private val sharedPreferences: SharedPreferences =
