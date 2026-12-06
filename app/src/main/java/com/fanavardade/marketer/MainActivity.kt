@@ -236,8 +236,7 @@ class MainActivity : AppCompatActivity() {
 
         // برای نمایش تمام صفحه
         window.decorView.systemUiVisibility = (
-                android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                         android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 )
         setContentView(R.layout.activity_main)
