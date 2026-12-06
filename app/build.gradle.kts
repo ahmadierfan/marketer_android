@@ -11,8 +11,8 @@ android {
         applicationId = "com.fanavardade.marketer"
         minSdk = 27
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         // آدرس‌ها هنگام بیلد قابل تعیین‌اند (بدون ویرایش سورس):
         //   ./gradlew assembleRelease -PwebviewUrl=https://marketer.example.com -PapiBaseUrl=https://api.example.com/api/crm/v1/company/

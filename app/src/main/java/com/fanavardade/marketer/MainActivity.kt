@@ -279,7 +279,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupWebView()
+        requestHomeShortcutOnce()
         runSetupWizard()
+    }
+
+    /**
+     * لانچرهای بدون کشوی برنامه (مثل Go/MIUI روی گوشی‌های شیائومی) اپی را که خارج از Play Store نصب
+     * شده (APK/adb) خودشان روی صفحهٔ اصلی نمی‌گذارند و اپ عملاً پیدا نمی‌شود. اولین بار که اپ باز
+     * می‌شود از لانچر می‌خواهیم میانبرش را روی صفحهٔ اصلی بگذارد (لانچر خودش تأیید می‌گیرد). یک‌بار.
+     */
+    private fun requestHomeShortcutOnce() {
+        val prefs = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("home_shortcut_requested", false)) return
+        prefs.edit().putBoolean("home_shortcut_requested", true).apply()
+        try {
+            if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(this)) return
+            val launch = Intent(this, SplashActivity::class.java).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+            val shortcut = androidx.core.content.pm.ShortcutInfoCompat.Builder(this, "marketer_home")
+                .setShortLabel(getString(R.string.app_name))
+                .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(launch)
+                .build()
+            androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)
+        } catch (e: Exception) {
+            Log.w("MainActivity", "home shortcut request failed", e)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
