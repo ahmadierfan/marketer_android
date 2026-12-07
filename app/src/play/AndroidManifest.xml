@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google Play مجوز QUERY_ALL_PACKAGES را برای این نوع اپ نمی‌پذیرد. بدون آن، تشخیص «نقطهٔ جعلی»
+     (isMock روی هر Location) همچنان کار می‌کند؛ فقط فهرست برنامه‌های Fake GPS نصب‌شده خالی می‌آید. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+</manifest>
