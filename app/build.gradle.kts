@@ -18,11 +18,11 @@ android {
 
     defaultConfig {
         applicationId = "com.fanavardade.marketer"
-        minSdk = 27
+        minSdk = 26
         targetSdk = 34
         // v2.0 (۱۷ آذر ۱۴۰۵): اپ سه‌سمتی مدیر/سرپرست/بازاریاب + انتشار در مایکت/بازار
-        versionCode = 5
-        versionName = "2.0"
+        versionCode = 6
+        versionName = "2.0.1"
 
         // آدرس‌ها هنگام بیلد قابل تعیین‌اند (بدون ویرایش سورس):
         //   ./gradlew assembleMyketRelease -PwebviewUrl=https://marketer.example.com -PapiBaseUrl=https://api.example.com/api/crm/v1/company/
